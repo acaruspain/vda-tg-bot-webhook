@@ -15,7 +15,7 @@ import os
 from dotenv import load_dotenv
 load_dotenv()  # loads .env locally; on Render use Environment Variables in dashboard
 
-from aiogram import Bot, Dispatcher, Router, types
+from aiogram import Bot, Dispatcher, F, Router, types
 from aiogram.filters import Command
 from fastapi import FastAPI, HTTPException, Request
 
@@ -260,8 +260,9 @@ async def about_handler(event: types.Message | types.CallbackQuery):
         await event.answer()
 
 
-@router.message()
+@router.message(F.text)
 async def fallback_handler(message: types.Message):
+    # Ignore service messages (e.g. new_chat_members) — they have no text
     log.info("Message from %s (%s) at %s: %s",
              message.from_user.full_name, message.from_user.id, time.asctime(), message.text)
     await message.reply("Unknown command. Try /now.")
