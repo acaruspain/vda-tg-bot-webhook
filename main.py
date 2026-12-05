@@ -1,5 +1,6 @@
 import base64
 import io
+import html
 import logging
 import time
 import zipfile
@@ -41,7 +42,7 @@ if not TOKEN or not RENDER_WEB_SERVICE_NAME:
 WEBHOOK_PATH    = f"/bot/{TOKEN}"
 WEBHOOK_URL     = f"https://{RENDER_WEB_SERVICE_NAME}.onrender.com{WEBHOOK_PATH}"
 
-DAILY_BOOK_PATH  = os.getenv("DAILY_BOOK_PATH",  "daily.zip.b64")
+DAILY_BOOK_PATH  = os.getenv("DAILY_BOOK_PATH", "daily.zip.b640")
 BOT_USERNAME     = os.getenv("BOT_USERNAME",      "")
 SUBSCRIBERS_PATH = os.getenv("SUBSCRIBERS_PATH",  "subscribers.txt")
 SERVER_TZ        = os.getenv("SERVER_TZ",         "UTC")
@@ -69,7 +70,9 @@ class TextService:
         try:
             if path.suffix == ".b64":
                 # base64-encoded zip — used for Render Secret Files (binary not supported)
-                zip_bytes = base64.b64decode(path.read_text(encoding="utf-8"))
+                text = path.read_text(encoding="utf-8")
+                b64 = "".join(ln for ln in text.splitlines() if not ln.startswith("-----"))
+                zip_bytes = base64.b64decode(b64)
                 with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
                     content = zf.read(zf.namelist()[0]).decode("utf-8")
             elif path.suffix == ".zip":
@@ -109,18 +112,18 @@ class TextService:
         except IndexError:
             return "(no entry)"
 
-    def _format(self, blocks: list[str]) -> str:
-        if len(blocks) < 4:
-            return "\n".join(blocks)
-        icon = f'<a href="https://t.me/{self.bot_username}">🍀</a>' if self.bot_username else "🍀"
-        return "\n\n".join([
-            self._bold(blocks[0]),
-            self._bold(blocks[1]),
-            self._italic(blocks[2]),
-            "\n\n".join(blocks[3:-2]),
-            self._italic(blocks[-2]),
-            icon,
-        ])
+def _format(self, blocks: list[str]) -> str:
+    blocks = [html.escape(b, quote=False) for b in blocks]
+    if len(blocks) < 4:
+        return "\n".join(blocks)
+    return "\n\n".join([
+        self._bold(blocks[0]),
+        self._bold(blocks[1]),
+        self._italic(blocks[2]),
+        "\n\n".join(blocks[3:-2]),
+        self._italic(blocks[-2]),
+        "🍀",
+    ])
 
     @staticmethod
     def _bold(text: str) -> str:   return f"<b>{text}</b>"
@@ -138,11 +141,12 @@ class TextService:
 # =============================================================================
 # Subscribers file format (one per line):
 #   HH:MM;chat_id;message_thread_id   [inline #comment allowed]
-#   message_thread_id — int, 0 or empty means no topic (regular chat)
+#   message_thread_id — int, 0 or empty means no topic (regular chat / channel)
 # Examples:
 #   11:00;111111111;         #admin
 #   10:00;-1222222222222;350 #test chat
 #   09:00;-1333333333333;783 #prod
+#   09:00;-1444444444444;    #channel
 # Lines starting with # are ignored entirely.
 
 @dataclass
@@ -208,6 +212,25 @@ router = Router()
 dp.include_router(router)
 
 
+def on_message(*filters):
+    """Register a handler for BOTH regular messages (private/group/supergroup)
+    and channel posts. In channels Telegram sends `channel_post` updates
+    instead of `message`, so every handler needs to be subscribed to both."""
+    def decorator(fn):
+        router.message(*filters)(fn)
+        router.channel_post(*filters)(fn)
+        return fn
+    return decorator
+
+
+def _who(event: types.Message | types.CallbackQuery) -> str:
+    """Safe description of the sender. In channels `from_user` is None."""
+    if event.from_user:
+        return f"{event.from_user.full_name} ({event.from_user.id})"
+    chat = event.chat if isinstance(event, types.Message) else event.message.chat
+    return f"chat {chat.id} ({chat.title or chat.type})"
+
+
 def _start_markup() -> types.InlineKeyboardMarkup:
     return types.InlineKeyboardMarkup(inline_keyboard=[
         [types.InlineKeyboardButton(text="📖 Daily text", callback_data="/now")],
@@ -230,41 +253,49 @@ async def _bot_description() -> str:
 # Handlers
 # =============================================================================
 
-@router.message(Command("start"))
+@on_message(Command("start"))
 async def start_handler(message: types.Message):
-    log.info("/start from %s (%s)", message.from_user.full_name, message.from_user.id)
+    log.info("/start from %s", _who(message))
     description = await _bot_description()
-    text = text_service.remove_last_line(description) if description else f"Hello, {message.from_user.full_name}!"
+    if description:
+        text = text_service.remove_last_line(description)
+    elif message.from_user:
+        text = f"Hello, {message.from_user.full_name}!"
+    else:
+        text = "Hello!"
     await message.answer(text, reply_markup=_start_markup(), parse_mode="HTML", disable_web_page_preview=True)
 
 
-@router.message(Command("now"))
 @router.callback_query(lambda c: c.data == "/now")
+@on_message(Command("now"))
 async def now_handler(event: types.Message | types.CallbackQuery):
     msg = event.message if isinstance(event, types.CallbackQuery) else event
-    log.info("/now from %s (%s)", event.from_user.full_name, event.from_user.id)
+    log.info("/now from %s", _who(event))
     await msg.answer(text_service.get_daily_text(), parse_mode="HTML", disable_web_page_preview=True)
     if isinstance(event, types.CallbackQuery):
         await event.answer()
 
 
-@router.message(Command("about"))
-@router.message(Command("developer_info"))
 @router.callback_query(lambda c: c.data == "/about")
+@on_message(Command("about"))
+@on_message(Command("developer_info"))
 async def about_handler(event: types.Message | types.CallbackQuery):
     msg = event.message if isinstance(event, types.CallbackQuery) else event
-    log.info("/about from %s (%s)", event.from_user.full_name, event.from_user.id)
+    log.info("/about from %s", _who(event))
     text = COPYRIGHT_TEXT.replace("\\n", "\n").replace("{SERVER_TZ}", SERVER_TZ)
     await msg.answer(text, parse_mode="HTML", disable_web_page_preview=True)
     if isinstance(event, types.CallbackQuery):
         await event.answer()
 
-
-@router.message(F.text)
+@on_message(F.text)
 async def fallback_handler(message: types.Message):
-    # Ignore service messages (e.g. new_chat_members) — they have no text
-    log.info("Message from %s (%s) at %s: %s",
-             message.from_user.full_name, message.from_user.id, time.asctime(), message.text)
+    text = message.text or ""
+    log.info("Message from %s at %s: %s", _who(message), time.asctime(), text)
+    if message.chat.type == "channel":
+        # In a channel the bot sees every admin post — answer only to unknown commands.
+        if text.startswith("/"):
+            await message.answer("Unknown command. Try /now.")
+        return
     await message.reply("Unknown command. Try /now.")
 
 
@@ -366,8 +397,11 @@ async def hourly_trigger(secret: str = ""):
 @app.post(WEBHOOK_PATH, include_in_schema=False)
 async def handle_webhook(request: Request):
     data = await request.json()
-    log.debug("Received update: %s", data)
-    await dp.feed_update(bot=bot, update=types.Update(**data))
+    try:
+        await dp.feed_update(bot=bot, update=types.Update(**data))
+    except Exception:
+        # Log full traceback but still return 200, otherwise Telegram retries the same update
+        log.exception("Failed to process update: %s", data)
     return {"ok": True}
 
 
