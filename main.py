@@ -112,18 +112,18 @@ class TextService:
         except IndexError:
             return "(no entry)"
 
-def _format(self, blocks: list[str]) -> str:
-    blocks = [html.escape(b, quote=False) for b in blocks]
-    if len(blocks) < 4:
-        return "\n".join(blocks)
-    return "\n\n".join([
-        self._bold(blocks[0]),
-        self._bold(blocks[1]),
-        self._italic(blocks[2]),
-        "\n\n".join(blocks[3:-2]),
-        self._italic(blocks[-2]),
-        "🍀",
-    ])
+    def _format(self, blocks: list[str]) -> str:
+        blocks = [html.escape(b, quote=False) for b in blocks]
+        if len(blocks) < 4:
+            return "\n".join(blocks)
+        return "\n\n".join([
+            self._bold(blocks[0]),
+            self._bold(blocks[1]),
+            self._italic(blocks[2]),
+            "\n\n".join(blocks[3:-2]),
+            self._italic(blocks[-2]),
+            "🍀",
+        ])
 
     @staticmethod
     def _bold(text: str) -> str:   return f"<b>{text}</b>"
